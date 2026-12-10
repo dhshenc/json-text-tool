@@ -22,6 +22,6 @@ strip = "symbols"
 
 [package.metadata.bundle]
 name = "JSON Text Tool"
-identifier = "com.local.jsontexttool"
+identifier = "io.github.dhshenc.json-text-tool"
 category = "Developer Tool"
 short_description = "Format, inspect, copy, and escape JSON text"

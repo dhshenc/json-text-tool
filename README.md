@@ -43,6 +43,16 @@ No Electron, no web view, no telemetry, no network access — everything stays o
 
 ![搜索与替换](assets/search.png)
 
+## 下载与安装
+
+从 [Releases](https://github.com/dhshenc/json-text-tool/releases/latest) 下载最新版本：
+
+1. 下载 `JSON-Text-Tool-*-arm64.zip`（当前仅支持 Apple Silicon）。
+2. 解压后，将 `JSON Text Tool.app` 拖入「应用程序」。
+3. 首次启动请右键点击应用并选择「打开」；如果仍被拦截，请到「系统设置 → 隐私与安全性」选择「仍要打开」。
+
+当前版本未使用 Apple Developer ID 签名和公证，因此首次启动会触发 Gatekeeper 提示。应用完全在本地运行，不联网，也不会上传任何内容。
+
 ## 快捷键
 
 | 功能 | 快捷键 |
