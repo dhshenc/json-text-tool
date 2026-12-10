@@ -10,7 +10,9 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 760.0])
-            .with_min_inner_size([840.0, 520.0]),
+            .with_min_inner_size([840.0, 520.0])
+            // Keep the bundle icon from being replaced by eframe's default egui icon.
+            .with_icon(egui::IconData::default()),
         ..Default::default()
     };
 

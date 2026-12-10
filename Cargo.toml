@@ -25,3 +25,4 @@ name = "JSON Text Tool"
 identifier = "io.github.dhshenc.json-text-tool"
 category = "Developer Tool"
 short_description = "Format, inspect, copy, and escape JSON text"
+icon = ["assets/AppIcon.icns"]
