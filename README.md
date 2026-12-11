@@ -51,7 +51,15 @@ No Electron, no web view, no telemetry, no network access — everything stays o
 2. 解压后，将 `JSON Text Tool.app` 拖入「应用程序」。
 3. 首次启动请右键点击应用并选择「打开」；如果仍被拦截，请到「系统设置 → 隐私与安全性」选择「仍要打开」。
 
-当前版本未使用 Apple Developer ID 签名和公证，因此首次启动会触发 Gatekeeper 提示。应用完全在本地运行，不联网，也不会上传任何内容。
+当前版本未使用 Apple Developer ID 签名和公证，仅做 ad-hoc 签名，因此首次启动仍可能触发 Gatekeeper 提示。应用完全在本地运行，不联网，也不会上传任何内容。
+
+如果提示「已损坏，无法打开」，通常是下载或解压后签名校验失败。发布包已做 ad-hoc 签名；仍遇到时可在终端执行一次：
+
+```bash
+xattr -cr "/Applications/JSON Text Tool.app"
+```
+
+然后重新打开应用。
 
 ## 快捷键
 
@@ -101,6 +109,7 @@ cargo test
 
 ```bash
 cargo bundle --release
+codesign --force --deep --sign - "target/release/bundle/osx/JSON Text Tool.app"
 open "target/release/bundle/osx/JSON Text Tool.app"
 ```
 
@@ -110,7 +119,7 @@ open "target/release/bundle/osx/JSON Text Tool.app"
 target/release/bundle/osx/JSON Text Tool.app
 ```
 
-当前构建未签名、未公证，也不包含 App Store 发布配置。首次打开时可能需要在「系统设置 → 隐私与安全性」中允许运行。
+直接分发前至少需要执行上面的 ad-hoc 签名，并用 `ditto` 打包；否则下载后可能提示「已损坏，无法打开」。当前构建没有 Developer ID 签名和公证，首次打开时可能需要在「系统设置 → 隐私与安全性」中允许运行。
 
 ## 使用说明
 
