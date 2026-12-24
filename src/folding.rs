@@ -170,26 +170,26 @@ fn scan_regions(text: &str) -> Vec<FoldRegion> {
     let mut stack: Vec<(char, usize, usize)> = Vec::new();
     let mut regions = Vec::new();
     let mut line = 0;
-    let mut in_string = false;
+    let mut delimiter = None;
     let mut escaped = false;
 
     for (byte, character) in text.char_indices() {
         if character == '\n' {
             line += 1;
         }
-        if in_string {
+        if let Some(quote) = delimiter {
             if escaped {
                 escaped = false;
             } else if character == '\\' {
                 escaped = true;
-            } else if character == '"' {
-                in_string = false;
+            } else if character == quote {
+                delimiter = None;
             }
             continue;
         }
 
         match character {
-            '"' => in_string = true,
+            '"' | '\'' => delimiter = Some(character),
             '{' | '[' => stack.push((character, byte, line)),
             '}' | ']' => {
                 let Some((opening, open_byte, start_line)) = stack.pop() else {

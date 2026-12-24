@@ -1,8 +1,5 @@
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Number, Value};
+use serde_json::Value;
 use std::fmt;
-
-const SERDE_JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonError {
@@ -34,27 +31,115 @@ impl From<serde_json::Error> for JsonError {
 }
 
 pub fn parse(input: &str) -> Result<Value, JsonError> {
-    serde_json::from_str::<CheckedValue>(input)
-        .map(|value| value.0)
-        .map_err(JsonError::from)
+    serde_json::from_str(input).map_err(JsonError::from)
+}
+
+/// Normalize the two relaxed syntax extensions before the usual validation.
+pub(crate) fn normalize_relaxed(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut chars = input.chars();
+    let mut delimiter = None;
+    let mut comma = None;
+    let mut previous = None;
+    while let Some(ch) = chars.next() {
+        if let Some(quote) = delimiter {
+            match ch {
+                '\\' => {
+                    let next = chars.next();
+                    if quote != '\'' || next != Some('\'') {
+                        output.push('\\');
+                    }
+                    if let Some(next) = next {
+                        output.push(next);
+                    }
+                }
+                c if c == quote => {
+                    output.push('"');
+                    delimiter = None;
+                }
+                '"' => output.push_str("\\\""),
+                c => output.push(c),
+            }
+            continue;
+        }
+        if matches!(ch, ' ' | '\t' | '\r' | '\n') {
+            output.push(ch);
+            continue;
+        }
+        if let Some(index) = comma.take() {
+            if matches!(ch, ']' | '}') {
+                output.replace_range(index..index + 1, " ");
+            }
+        }
+        match ch {
+            '\'' | '"' => {
+                delimiter = Some(ch);
+                output.push('"');
+            }
+            ',' => {
+                if !matches!(previous, None | Some('[' | '{' | ',' | ':')) {
+                    comma = Some(output.len());
+                }
+                output.push(ch);
+            }
+            c => output.push(c),
+        }
+        previous = Some(ch);
+    }
+    output
 }
 
 pub fn format(input: &str) -> Result<String, JsonError> {
-    let value = parse(input)?;
-    Ok(format_value(&value))
-}
-
-pub(crate) fn format_value(value: &Value) -> String {
-    serde_json::to_string_pretty(value).expect("serializing a JSON value cannot fail")
+    parse(input)?;
+    Ok(layout(input, true))
 }
 
 pub fn minify(input: &str) -> Result<String, JsonError> {
-    let value = parse(input)?;
-    Ok(minify_value(&value))
+    parse(input)?;
+    Ok(layout(input, false))
 }
 
-pub(crate) fn minify_value(value: &Value) -> String {
-    serde_json::to_string(value).expect("serializing a JSON value cannot fail")
+/// Only change whitespace outside strings. A Value map cannot represent
+/// repeated members, so render from the validated source tokens.
+pub(crate) fn layout(input: &str, pretty: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars();
+    let mut depth = 0;
+    let mut previous = None;
+    while let Some(ch) = chars.next() {
+        if matches!(ch, ' ' | '\n' | '\t' | '\r') {
+            continue;
+        }
+        let closing = matches!(ch, '}' | ']');
+        let after_open = matches!(previous, Some('{' | '['));
+        if closing {
+            depth -= 1;
+        }
+        if pretty && (previous == Some(',') || after_open != closing) {
+            out.push('\n');
+            for _ in 0..depth {
+                out.push_str("  ");
+            }
+        }
+        out.push(ch);
+        match ch {
+            '"' => {
+                while let Some(c) = chars.next() {
+                    out.push(c);
+                    match c {
+                        '\\' => out.push(chars.next().expect("validated string escape")),
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '{' | '[' => depth += 1,
+            ':' if pretty => out.push(' '),
+            _ => {}
+        }
+        previous = Some(ch);
+    }
+    out
 }
 
 pub fn escape(input: &str) -> String {
@@ -70,144 +155,5 @@ pub fn unescape(input: &str) -> Result<String, JsonError> {
             column: 1,
             message: "去转义输入必须是带外层双引号的 JSON 字符串".to_owned(),
         }),
-    }
-}
-
-struct CheckedValue(Value);
-
-impl<'de> Deserialize<'de> for CheckedValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer
-            .deserialize_any(CheckedValueVisitor)
-            .map(CheckedValue)
-    }
-}
-
-struct CheckedValueVisitor;
-
-impl<'de> Visitor<'de> for CheckedValueVisitor {
-    type Value = Value;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON value without duplicate object keys")
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
-        Ok(Value::Bool(value))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(Value::Number(value.into()))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(Value::Number(value.into()))
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
-        Ok(Number::from_f64(value).map_or(Value::Null, Value::Number))
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        Ok(Value::String(value.to_owned()))
-    }
-
-    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
-        Ok(Value::String(value))
-    }
-
-    fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(Value::Null)
-    }
-
-    fn visit_none<E>(self) -> Result<Self::Value, E> {
-        Ok(Value::Null)
-    }
-
-    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        CheckedValue::deserialize(deserializer).map(|value| value.0)
-    }
-
-    fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
-    where
-        M: MapAccess<'de>,
-    {
-        let Some(first_key) = map.next_key::<String>()? else {
-            return Ok(Value::Object(Map::new()));
-        };
-
-        // With arbitrary_precision, serde_json represents numbers that need to
-        // retain their exact source text as a one-entry map with this key.
-        if first_key == SERDE_JSON_NUMBER_TOKEN {
-            let number = map.next_value::<NumberFromString>()?;
-            return Ok(Value::Number(number.value));
-        }
-
-        let mut values = Map::new();
-        let first_value = map.next_value::<CheckedValue>()?.0;
-        values.insert(first_key, first_value);
-
-        while let Some(key) = map.next_key::<String>()? {
-            if values.contains_key(&key) {
-                return Err(de::Error::custom(format!("对象键重复：{key:?}")));
-            }
-            let value = map.next_value::<CheckedValue>()?.0;
-            values.insert(key, value);
-        }
-
-        Ok(Value::Object(values))
-    }
-
-    fn visit_seq<S>(self, mut sequence: S) -> Result<Self::Value, S::Error>
-    where
-        S: SeqAccess<'de>,
-    {
-        let mut values = Vec::with_capacity(sequence.size_hint().unwrap_or(0));
-        while let Some(value) = sequence.next_element::<CheckedValue>()? {
-            values.push(value.0);
-        }
-        Ok(Value::Array(values))
-    }
-}
-
-struct NumberFromString {
-    value: Number,
-}
-
-impl<'de> Deserialize<'de> for NumberFromString {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct NumberFromStringVisitor;
-
-        impl<'de> Visitor<'de> for NumberFromStringVisitor {
-            type Value = NumberFromString;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a string containing a JSON number")
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                value
-                    .parse()
-                    .map(|value| NumberFromString { value })
-                    .map_err(de::Error::custom)
-            }
-        }
-
-        deserializer.deserialize_str(NumberFromStringVisitor)
     }
 }

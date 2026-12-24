@@ -4,6 +4,7 @@ use eframe::egui;
 pub enum ShortcutAction {
     NewTab,
     CloseTab,
+    Save,
     PreviousTab,
     NextTab,
     Format,
@@ -53,6 +54,7 @@ fn action_for(key: egui::Key, modifiers: egui::Modifiers) -> Option<ShortcutActi
     let shift = egui::Modifiers::SHIFT;
     let shortcuts = [
         (egui::Key::T, command, ShortcutAction::NewTab),
+        (egui::Key::S, command, ShortcutAction::Save),
         (egui::Key::W, command, ShortcutAction::CloseTab),
         (
             egui::Key::OpenBracket,
@@ -119,6 +121,7 @@ mod tests {
         let shift = egui::Modifiers::SHIFT;
         let cases = [
             (egui::Key::T, command, ShortcutAction::NewTab),
+            (egui::Key::S, command, ShortcutAction::Save),
             (egui::Key::W, command, ShortcutAction::CloseTab),
             (
                 egui::Key::OpenBracket,

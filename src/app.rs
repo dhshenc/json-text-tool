@@ -70,7 +70,7 @@ fn tab_widget(
     id: u64,
     title: &str,
     active: bool,
-    closable: bool,
+    last_tab: bool,
     palette: &TabPalette,
 ) -> TabAction {
     let text_color = if active {
@@ -83,25 +83,19 @@ fn tab_widget(
         FontId::proportional(TAB_FONT_SIZE),
         text_color,
     );
-    let close_slot = if closable { TAB_CLOSE_SIZE + 4.0 } else { 0.0 };
-    let width = 12.0 + galley.size().x + close_slot + if closable { 6.0 } else { 12.0 };
+    let width = 12.0 + galley.size().x + TAB_CLOSE_SIZE + 10.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let radius = CornerRadius::same(TAB_RADIUS);
 
-    let close_rect = closable.then(|| {
-        egui::Rect::from_center_size(
-            pos2(rect.right() - 15.0, rect.center().y),
-            vec2(TAB_CLOSE_SIZE, TAB_CLOSE_SIZE),
-        )
-    });
-    let close_response = close_rect.map(|rect| {
-        ui.interact(rect, ui.id().with(("close-tab", id)), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-    });
-    let close_hovered = close_response
-        .as_ref()
-        .is_some_and(|response| response.hovered());
+    let close_rect = egui::Rect::from_center_size(
+        pos2(rect.right() - 15.0, rect.center().y),
+        vec2(TAB_CLOSE_SIZE, TAB_CLOSE_SIZE),
+    );
+    let close_response = ui
+        .interact(close_rect, ui.id().with(("close-tab", id)), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let close_hovered = close_response.hovered();
     let hovered = response.hovered() || close_hovered;
 
     if active {
@@ -137,29 +131,30 @@ fn tab_widget(
         text_color,
     );
 
-    let mut close_clicked = false;
-    if let (Some(close_rect), Some(close_response)) = (close_rect, close_response) {
-        close_clicked = close_response.clicked();
-        if close_clicked || close_response.hovered() {
-            ui.painter()
-                .rect_filled(close_rect, CornerRadius::same(5), palette.icon_hover_fill);
-        }
-        if active || hovered || close_response.hovered() {
-            let color = if close_response.hovered() {
-                palette.active_text
-            } else {
-                palette.icon
-            };
-            let center = close_rect.center();
-            let arm = 3.2;
-            let stroke = Stroke::new(1.5_f32, color);
-            ui.painter()
-                .line_segment([center + vec2(-arm, -arm), center + vec2(arm, arm)], stroke);
-            ui.painter()
-                .line_segment([center + vec2(-arm, arm), center + vec2(arm, -arm)], stroke);
-        }
-        close_response.on_hover_text("关闭标签页 (⌘W)");
+    let close_clicked = close_response.clicked();
+    if close_clicked || close_response.hovered() {
+        ui.painter()
+            .rect_filled(close_rect, CornerRadius::same(5), palette.icon_hover_fill);
     }
+    if active || hovered || close_response.hovered() {
+        let color = if close_response.hovered() {
+            palette.active_text
+        } else {
+            palette.icon
+        };
+        let center = close_rect.center();
+        let arm = 3.2;
+        let stroke = Stroke::new(1.5_f32, color);
+        ui.painter()
+            .line_segment([center + vec2(-arm, -arm), center + vec2(arm, arm)], stroke);
+        ui.painter()
+            .line_segment([center + vec2(-arm, arm), center + vec2(arm, -arm)], stroke);
+    }
+    close_response.on_hover_text(if last_tab {
+        "清空最后一个标签页 (Cmd + W)"
+    } else {
+        "关闭标签页 (Cmd + W)"
+    });
 
     TabAction {
         response,
@@ -186,7 +181,7 @@ fn new_tab_button(ui: &mut egui::Ui, palette: &TabPalette) -> egui::Response {
         .line_segment([center + vec2(-arm, 0.0), center + vec2(arm, 0.0)], stroke);
     ui.painter()
         .line_segment([center + vec2(0.0, -arm), center + vec2(0.0, arm)], stroke);
-    response.on_hover_text("新增标签页 (⌘T)")
+    response.on_hover_text("新增标签页 (Cmd + T)")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -301,6 +296,7 @@ fn toolbar_separator(ui: &mut egui::Ui) {
 #[derive(Default)]
 pub struct JsonToolApp {
     tabs: Tabs,
+    session_path: Option<std::path::PathBuf>,
     notice: Option<Notice>,
     search: SearchState,
     pending_selection: Option<Range<usize>>,
@@ -308,6 +304,7 @@ pub struct JsonToolApp {
     match_cursor: editor::MatchCursorCache,
     folds: HashMap<u64, FoldState>,
     folded_text: String,
+    editor_generation: u64,
     fold_markers: Vec<FoldMarker>,
     fold_view_tab: Option<u64>,
     fold_view_dirty: bool,
@@ -372,8 +369,91 @@ impl Notice {
 
 impl JsonToolApp {
     pub fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
+        #[cfg(target_os = "macos")]
+        crate::documents::attach(&creation_context.egui_ctx);
         fonts::configure(&creation_context.egui_ctx);
-        Self::default()
+        let mut app = Self::default();
+        if let Some(home) = std::env::var_os("HOME") {
+            let path = std::path::PathBuf::from(home)
+                .join("Library/Application Support/io.github.dhshenc.json-text-tool/session.json");
+            match crate::session::load(&path) {
+                Ok((tabs, folds)) => {
+                    app.tabs = tabs;
+                    app.folds = folds;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    app.notice = Some(Notice::error(format!("上次会话读取失败：{error}")));
+                }
+            }
+            app.session_path = Some(path);
+        }
+        app
+    }
+
+    fn open_document(&mut self, path: &std::path::Path) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        if let Some(id) = self.tabs.file_tab(&path) {
+            self.activate_tab(id);
+            self.pending_selection = None;
+            return;
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(mut text) => {
+                if text.starts_with('\u{feff}') {
+                    text.drain(..3);
+                }
+                if self.tabs.active_tab().path().is_some() || !self.workspace().text().is_empty() {
+                    self.add_tab();
+                }
+                self.tabs
+                    .associate_file(self.tabs.active_id(), path.clone());
+                self.workspace_mut().set_text(text);
+                self.clear_active_folds();
+                self.pending_selection = None;
+                self.refresh_search();
+                self.notice = Some(Notice::success(&format!("已打开 {}", path.display())));
+            }
+            Err(error) => {
+                self.notice = Some(Notice::error(format!(
+                    "无法打开 {}：{error}",
+                    path.display()
+                )))
+            }
+        }
+    }
+
+    fn save_document(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(path) = self
+            .tabs
+            .active_tab()
+            .path()
+            .map(std::path::Path::to_owned)
+            .or_else(crate::documents::choose_destination)
+        {
+            self.save_to(&path);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn save_to(&mut self, path: &std::path::Path) {
+        let target = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let id = self.tabs.active_id();
+        if self.tabs.file_tab(&target).is_some_and(|other| other != id) {
+            self.notice = Some(Notice::error(
+                "该文件已在其他标签页打开，请选择其他文件名".into(),
+            ));
+            return;
+        }
+        match crate::documents::write(&target, self.workspace().text()) {
+            Ok(()) => {
+                let path = target.canonicalize().unwrap_or(target);
+                self.notice = Some(Notice::success(&format!("已保存 {}", path.display())));
+                self.tabs.associate_file(id, path);
+            }
+            Err(error) => self.notice = Some(Notice::error(format!("保存失败：{error}"))),
+        }
     }
 
     fn workspace(&self) -> &Workspace {
@@ -619,10 +699,18 @@ impl JsonToolApp {
     }
 
     fn close_tab(&mut self, id: u64) -> bool {
+        let last_tab = self.tabs.len() == 1;
         let closed = self.tabs.close_tab(id);
         if closed {
             self.notice = None;
             self.folds.remove(&id);
+            if last_tab {
+                self.search = SearchState::default();
+                self.pending_selection = None;
+                self.line_numbers = Default::default();
+                self.match_cursor = Default::default();
+                self.editor_generation = self.editor_generation.wrapping_add(1);
+            }
             self.refresh_search();
             self.mark_folds_dirty();
         }
@@ -651,6 +739,7 @@ impl JsonToolApp {
                 }
                 shortcuts::ShortcutAction::PreviousTab => self.step_tab(-1),
                 shortcuts::ShortcutAction::NextTab => self.step_tab(1),
+                shortcuts::ShortcutAction::Save => self.save_document(),
                 shortcuts::ShortcutAction::Format => self.format_json(),
                 shortcuts::ShortcutAction::Compress => self.compress_json(),
                 shortcuts::ShortcutAction::Copy => self.copy_current_text(context),
@@ -765,47 +854,53 @@ impl JsonToolApp {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 ui.spacing_mut().button_padding = vec2(9.0, 4.0);
 
+                if toolbar_button(ui, "保存", ToolbarButtonKind::Quiet, true)
+                    .on_hover_text("保存当前文件 (Cmd + S)")
+                    .clicked()
+                {
+                    self.save_document();
+                }
                 if toolbar_button(ui, "格式化", ToolbarButtonKind::Primary, true)
-                    .on_hover_text("格式化 (⌘⇧F)")
+                    .on_hover_text("格式化 (Cmd + Shift + F)")
                     .clicked()
                 {
                     self.format_json();
                 }
                 if toolbar_button(ui, "压缩", ToolbarButtonKind::Quiet, true)
-                    .on_hover_text("压缩为单行 (⌘⌥M)")
+                    .on_hover_text("压缩为单行 (Cmd + Option + M)")
                     .clicked()
                 {
                     self.compress_json();
                 }
                 toolbar_separator(ui);
                 if toolbar_button(ui, "复制", ToolbarButtonKind::Quiet, true)
-                    .on_hover_text("复制全文 (⌘⌥C)")
+                    .on_hover_text("复制全文 (Cmd + Option + C)")
                     .clicked()
                 {
                     self.copy_current_text(context);
                 }
                 if toolbar_button(ui, "压缩复制", ToolbarButtonKind::Quiet, true)
-                    .on_hover_text("压缩复制 (⌘⌥⇧C)")
+                    .on_hover_text("压缩复制 (Cmd + Option + Shift + C)")
                     .clicked()
                 {
                     self.copy_minified(context);
                 }
                 toolbar_separator(ui);
                 if toolbar_button(ui, "转义", ToolbarButtonKind::Quiet, true)
-                    .on_hover_text("转义 (⌘⌥E)")
+                    .on_hover_text("转义 (Cmd + Option + E)")
                     .clicked()
                 {
                     self.escape_json();
                 }
                 if toolbar_button(ui, "去转义", ToolbarButtonKind::Quiet, true)
-                    .on_hover_text("去转义 (⌘⌥U)")
+                    .on_hover_text("去转义 (Cmd + Option + U)")
                     .clicked()
                 {
                     self.unescape_json();
                 }
                 toolbar_separator(ui);
                 if toolbar_button(ui, "搜索", ToolbarButtonKind::Quiet, true)
-                    .on_hover_text("搜索 (⌘F)，搜索并替换 (⌘H)")
+                    .on_hover_text("搜索 (Cmd + F)，搜索并替换 (Cmd + H)")
                     .clicked()
                 {
                     self.open_search(false);
@@ -814,13 +909,13 @@ impl JsonToolApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let has_folds = self.has_fold_regions();
                     if toolbar_button(ui, "全部展开", ToolbarButtonKind::Quiet, has_folds)
-                        .on_hover_text("全部展开 (⌘⌥])")
+                        .on_hover_text("全部展开 (Cmd + Option + ])")
                         .clicked()
                     {
                         self.expand_all();
                     }
                     if toolbar_button(ui, "全部折叠", ToolbarButtonKind::Quiet, has_folds)
-                        .on_hover_text("全部折叠 (⌘⌥[)")
+                        .on_hover_text("全部折叠 (Cmd + Option + [)")
                         .clicked()
                     {
                         self.collapse_all();
@@ -847,7 +942,7 @@ impl JsonToolApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
                             let active_id = self.tabs.active_id();
-                            let show_close = self.tabs.len() > 1;
+                            let last_tab = self.tabs.len() == 1;
                             let mut activate = None;
                             let mut close = None;
                             let mut add = false;
@@ -859,7 +954,7 @@ impl JsonToolApp {
                                     id,
                                     tab.title(),
                                     id == active_id,
-                                    show_close,
+                                    last_tab,
                                     &palette,
                                 );
                                 if action.close_clicked {
@@ -959,14 +1054,14 @@ impl JsonToolApp {
             let has_matches = !self.search.matches.is_empty();
             if ui
                 .add_enabled(has_matches, egui::Button::new("↑").small())
-                .on_hover_text("上一个匹配 (⌘⇧G)")
+                .on_hover_text("上一个匹配 (Cmd + Shift + G)")
                 .clicked()
             {
                 self.find_previous();
             }
             if ui
                 .add_enabled(has_matches, egui::Button::new("↓").small())
-                .on_hover_text("下一个匹配 (⌘G)")
+                .on_hover_text("下一个匹配 (Cmd + G)")
                 .clicked()
             {
                 self.find_next();
@@ -981,7 +1076,7 @@ impl JsonToolApp {
             }
             if ui
                 .selectable_label(self.search.replace_mode, "替换")
-                .on_hover_text("展开替换 (⌘H)")
+                .on_hover_text("展开替换 (Cmd + H)")
                 .clicked()
             {
                 self.search.replace_mode = !self.search.replace_mode;
@@ -1055,7 +1150,7 @@ impl JsonToolApp {
             self.refresh_fold_view();
             let tab_id = self.tabs.active_id();
             let fold_active = self.folds_active() && !self.search.open;
-            let editor_id = editor::editor_id(tab_id);
+            let editor_id = editor::editor_id(tab_id).with(self.editor_generation);
             let pending = self.pending_selection.take();
             if let Some(range) = pending.clone() {
                 editor::select_text(context, editor_id, self.workspace().text(), range);
@@ -1077,7 +1172,7 @@ impl JsonToolApp {
                 let gutter = editor::gutter_width(view_line_count);
 
                 egui::ScrollArea::vertical()
-                    .id_salt(("editor-scroll", tab_id))
+                    .id_salt(("editor-scroll", self.editor_generation, tab_id))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let had_folds = self.has_fold_regions();
@@ -1204,7 +1299,19 @@ impl JsonToolApp {
 }
 
 impl eframe::App for JsonToolApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(path) = &self.session_path {
+            if let Err(error) = crate::session::save(path, &self.tabs, &self.folds) {
+                eprintln!("保存会话失败：{error}");
+            }
+        }
+    }
+
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        for path in crate::documents::take_pending() {
+            self.open_document(&path);
+        }
         self.handle_shortcuts(context);
         self.toolbar(context);
         self.tab_bar(context);
@@ -1217,6 +1324,35 @@ impl eframe::App for JsonToolApp {
 mod tests {
     use super::*;
     use eframe::egui::OutputCommand;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn saving_and_reopening_files_preserves_tab_identity_and_drafts() {
+        let dir = std::env::temp_dir().join(format!("json-file-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("示例.json");
+        let mut app = app_with_text("{ unfinished");
+        app.save_to(&path);
+        assert_eq!(app.tabs.active_tab().title(), "示例.json");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ unfinished");
+        app.workspace_mut().set_text("[1]".into());
+        let first = app.tabs.active_id();
+        app.add_tab();
+        app.open_document(&path);
+        assert_eq!(app.tabs.active_id(), first);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.workspace().text(), "[1]");
+        app.save_document();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1]");
+        let session = dir.join("session.json");
+        crate::session::save(&session, &app.tabs, &app.folds).unwrap();
+        (app.tabs, app.folds) = crate::session::load(&session).unwrap();
+        app.open_document(&path);
+        assert_eq!(app.tabs.active_id(), first);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.tabs.active_tab().title(), "示例.json");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn copied_text(context: &egui::Context) -> Vec<String> {
         context.output(|output| {
@@ -1488,7 +1624,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_tabs_clears_notices_and_protects_the_last_tab() {
+    fn closing_tabs_clears_notices_and_resets_the_last_tab() {
         let mut app = app_with_text("null");
         let second = app.add_tab();
         app.notice = Some(Notice::success("测试"));
@@ -1497,9 +1633,9 @@ mod tests {
         assert_eq!(app.tabs.active_id(), 1);
         assert!(app.notice.is_none());
 
-        assert!(!app.close_tab(1));
+        assert!(app.close_tab(1));
         assert_eq!(app.tabs.len(), 1);
-        assert_eq!(app.workspace().text(), "null");
+        assert_eq!(app.workspace().text(), "");
     }
 
     fn run_ui_frame<R>(

@@ -1,12 +1,17 @@
 mod app;
+#[cfg(target_os = "macos")]
+mod documents;
 mod editor;
 mod fonts;
+mod session;
 mod shortcuts;
 
 use app::JsonToolApp;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    #[cfg(target_os = "macos")]
+    documents::register();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 760.0])

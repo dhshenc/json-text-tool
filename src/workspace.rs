@@ -1,5 +1,6 @@
 use crate::json::{self, JsonError};
 use serde_json::Value;
+use std::borrow::Cow;
 
 #[derive(Debug, Default)]
 pub struct Workspace {
@@ -34,6 +35,19 @@ impl Workspace {
         self.reparse();
     }
 
+    fn parse_document(&self) -> Result<(Value, Cow<'_, str>), JsonError> {
+        json::parse(&self.text)
+            .map(|value| (value, Cow::Borrowed(self.text.as_str())))
+            .or_else(|original| {
+                let normalized = json::normalize_relaxed(&self.text);
+                if normalized == self.text {
+                    Err(original)
+                } else {
+                    json::parse(&normalized).map(|value| (value, Cow::Owned(normalized)))
+                }
+            })
+    }
+
     pub fn reparse(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.line_count = self.text.split('\n').count();
@@ -43,8 +57,8 @@ impl Workspace {
             return;
         }
 
-        match json::parse(&self.text) {
-            Ok(value) => {
+        match self.parse_document() {
+            Ok((value, _)) => {
                 self.document = Some(value);
                 self.error = None;
             }
@@ -56,19 +70,20 @@ impl Workspace {
     }
 
     pub fn format(&mut self) -> Result<(), JsonError> {
-        let value = json::parse(&self.text)?;
-        let formatted = json::format_value(&value);
+        let (value, source) = self.parse_document()?;
+        let formatted = json::layout(&source, true);
         self.set_parsed_text(formatted, value);
         Ok(())
     }
 
     pub fn minified(&self) -> Result<String, JsonError> {
-        json::minify(&self.text)
+        self.parse_document()
+            .map(|(_, source)| json::layout(&source, false))
     }
 
     pub fn compress(&mut self) -> Result<(), JsonError> {
-        let value = json::parse(&self.text)?;
-        let minified = json::minify_value(&value);
+        let (value, source) = self.parse_document()?;
+        let minified = json::layout(&source, false);
         self.set_parsed_text(minified, value);
         Ok(())
     }
@@ -96,7 +111,11 @@ impl Workspace {
     }
 
     pub fn unescape(&mut self) -> Result<(), JsonError> {
-        let unescaped = json::unescape(&self.text)?;
+        let unescaped = if self.text.trim_start().starts_with('\'') {
+            json::unescape(&json::normalize_relaxed(&self.text))?
+        } else {
+            json::unescape(&self.text)?
+        };
         self.set_text(unescaped);
         Ok(())
     }

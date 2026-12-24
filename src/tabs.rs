@@ -1,9 +1,11 @@
 use crate::Workspace;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub struct JsonTab {
     id: u64,
     title: String,
+    path: Option<PathBuf>,
     workspace: Workspace,
 }
 
@@ -11,6 +13,7 @@ impl JsonTab {
     fn new(id: u64) -> Self {
         Self {
             id,
+            path: None,
             title: format!("标签 {id}"),
             workspace: Workspace::new(),
         }
@@ -18,6 +21,23 @@ impl JsonTab {
 
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    fn associate(&mut self, path: PathBuf) {
+        self.title = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        self.path = Some(path);
     }
 
     pub fn title(&self) -> &str {
@@ -49,6 +69,39 @@ impl Tabs {
         tabs
     }
 
+    pub fn from_texts(entries: Vec<(u64, String)>, active_id: u64) -> Option<Self> {
+        let mut tabs = Vec::with_capacity(entries.len());
+        let mut highest = 0;
+        for (id, text) in entries {
+            if id <= highest {
+                return None;
+            }
+            highest = id;
+            let mut tab = JsonTab::new(id);
+            tab.workspace.set_text(text);
+            tabs.push(tab);
+        }
+        let active = tabs.iter().position(|tab| tab.id == active_id)?;
+        Some(Self {
+            tabs,
+            active,
+            next_id: highest.checked_add(1)?,
+        })
+    }
+
+    pub fn associate_file(&mut self, id: u64, path: PathBuf) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.associate(path);
+        }
+    }
+
+    pub fn file_tab(&self, path: &Path) -> Option<u64> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.path() == Some(path))
+            .map(JsonTab::id)
+    }
+
     pub fn add_tab(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -58,12 +111,14 @@ impl Tabs {
     }
 
     pub fn close_tab(&mut self, id: u64) -> bool {
-        if self.tabs.len() == 1 {
-            return false;
-        }
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return false;
         };
+
+        if self.tabs.len() == 1 {
+            *self = Self::new();
+            return true;
+        }
 
         self.tabs.remove(index);
         if index < self.active {
